@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-easycompliance",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "n8n community node for the easycompliance sanctions list and PEP screening API",
 	"keywords": [
 		"n8n-community-node-package",
@@ -44,6 +44,7 @@
 		"build": "tsc && node scripts/copy-icons.mjs",
 		"dev": "tsc --watch",
 		"lint": "eslint nodes credentials --ext .ts",
+		"test:offline": "node test/offline.mjs",
 		"prepublishOnly": "npm run build"
 	},
 	"devDependencies": {

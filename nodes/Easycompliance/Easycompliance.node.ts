@@ -22,8 +22,42 @@ import { NodeOperationError } from 'n8n-workflow';
  *  method=3 Treffer der letzten 24h, method=4 Datum des letzten Listenupdates,
  *  method=5 Name/Referenz aus dem Monitoring entfernen.
  *  Statuscodes: 200 Treffer/OK, 204 kein Treffer/kein Eintrag,
- *  401 ungültiger Key, 405 kein POST.
+ *  401 ungültiger Key, 405 kein POST; 400, 403, 429 und 503 mit JSON
+ *  {"error": "..."}.
+ *  Antwort-Header: X-Notes (Hinweise, auch bei 204) und X-Rules50* (Stand der
+ *  50%-Regeln) – der Node gibt beide als Felder "notes" und "rules50" aus.
  */
+
+/** Hinweise und Stand der 50%-Regeln aus den Antwort-Headern (Namen in beliebiger Schreibung). */
+function responseInfo(headers: IDataObject | undefined): IDataObject {
+	const values: Record<string, string> = {};
+	for (const [key, value] of Object.entries(headers ?? {})) {
+		values[key.toLowerCase()] = String(value ?? '').trim();
+	}
+	const split = (value: string | undefined): string[] =>
+		(value ?? '')
+			.split(',')
+			.map((part) => part.trim())
+			.filter((part) => part !== '');
+
+	const info: IDataObject = { notes: split(values['x-notes']) };
+	// Nur die Sanktionslisten-API meldet den Stand (method 1–3).
+	if (values['x-rules50-status']) {
+		const rules50: IDataObject = {
+			status: values['x-rules50-status'],
+			checkedRules: split(values['x-rules50']).filter((rule) => rule !== 'none'),
+		};
+		if (values['x-rules50-data-date']) {
+			rules50.dataDate = values['x-rules50-data-date'];
+		}
+		if (values['x-rules50-limited']) {
+			rules50.limited = values['x-rules50-limited'];
+		}
+		info.rules50 = rules50;
+	}
+	return info;
+}
+
 export class Easycompliance implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'easycompliance',
@@ -217,6 +251,37 @@ export class Easycompliance implements INodeType {
 				},
 				options: [
 					{
+						displayName: '50% Rules',
+						name: 'rules50',
+						type: 'options',
+						options: [
+							{
+								name: 'Account Default',
+								value: 'default',
+								description: 'Check the 50% rules if they are booked for the account',
+							},
+							{
+								name: 'Check',
+								value: 'on',
+								description:
+									'Requires the package easy 50%-Rule or a pay-as-you-go plan, where the request is billed at the higher price per request with 50% rules',
+							},
+							{
+								name: 'Skip',
+								value: 'off',
+							},
+						],
+						default: 'default',
+						description: 'Whether to check the 50% ownership rules in this request (sanctions lists only)',
+					},
+					{
+						displayName: '50% Rules Notes',
+						name: 'rules50Notes',
+						type: 'boolean',
+						default: false,
+						description: 'Whether to also return notes of the 50% rules, e.g. officers or former holdings (sanctions lists only). They are not matches and are returned in the field rules50Notes.',
+					},
+					{
 						displayName: 'Accuracy',
 						name: 'accuracy',
 						type: 'number',
@@ -233,6 +298,13 @@ export class Easycompliance implements INodeType {
 						type: 'boolean',
 						default: false,
 						description: 'Whether to also check name variants/permutations (slower response times)',
+					},
+					{
+						displayName: 'Show Matched Name',
+						name: 'showMatchedName',
+						type: 'boolean',
+						default: false,
+						description: 'Whether each hit names the spelling on the list that matched (field matchedName)',
 					},
 					{
 						displayName: 'Single Word Search',
@@ -328,6 +400,26 @@ export class Easycompliance implements INodeType {
 					if (extra.singleWordSearch === 'on' || extra.singleWordSearch === 'off') {
 						body.single_word_search = extra.singleWordSearch === 'on' ? 1 : 0;
 					}
+					if (extra.showMatchedName === true) {
+						body.show_matched_name = 1;
+					}
+					// Die 50%-Regeln gibt es nur in der Sanktionslisten-API. Die PEP-API würde
+					// den Parameter still übergehen und das Ergebnis geprüft aussehen lassen.
+					if (list === 'pep' && (extra.rules50 === 'on' || extra.rules50Notes === true)) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'The 50% rules are only available for the sanctions lists, not for the PEP list',
+							{ itemIndex: i },
+						);
+					}
+					if (list !== 'pep') {
+						if (extra.rules50 === 'on' || extra.rules50 === 'off') {
+							body.rules50 = extra.rules50 === 'on' ? 1 : 0;
+						}
+						if (extra.rules50Notes === true) {
+							body.rules50_notes = 1;
+						}
+					}
 				} else if (operation === 'getHits') {
 					body.method = 3;
 				} else if (operation === 'lastUpdate') {
@@ -367,9 +459,25 @@ export class Easycompliance implements INodeType {
 					this,
 					'easycomplianceApi',
 					requestOptions,
-				)) as { statusCode: number; body: unknown };
+				)) as { statusCode: number; body: unknown; headers?: IDataObject };
 
 				const statusCode = response.statusCode;
+
+				// Antwort defensiv normalisieren: je nach n8n-Version liefert der
+				// HTTP-Helper JSON-Antworten bereits geparst (Array) oder als
+				// Rohstring - beide Formen werden akzeptiert.
+				let parsedBody: unknown = response.body;
+				if (typeof parsedBody === 'string') {
+					const trimmedBody = parsedBody.trim();
+					if (trimmedBody.startsWith('[') || trimmedBody.startsWith('{')) {
+						try {
+							parsedBody = JSON.parse(trimmedBody);
+						} catch {
+							// Rohstring behalten (kein valides JSON)
+						}
+					}
+				}
+
 				if (statusCode === 401) {
 					throw new NodeOperationError(
 						this.getNode(),
@@ -385,26 +493,20 @@ export class Easycompliance implements INodeType {
 					);
 				}
 				if (statusCode !== 200 && statusCode !== 204) {
+					// 400, 403, 429 und 503 nennen den Grund im JSON {"error": "..."}
+					// (leerer Name, Tarif, Testkontingent, 50%-Regeln): durchreichen,
+					// sonst bliebe im Workflow nur die nackte Zahl.
+					const apiMessage =
+						parsedBody !== null && typeof parsedBody === 'object' && 'error' in parsedBody
+							? String((parsedBody as { error: unknown }).error)
+							: '';
 					throw new NodeOperationError(
 						this.getNode(),
-						`easycompliance API: unexpected HTTP status ${statusCode}`,
+						apiMessage !== ''
+							? `easycompliance API: ${apiMessage} (HTTP ${statusCode})`
+							: `easycompliance API: unexpected HTTP status ${statusCode}`,
 						{ itemIndex: i },
 					);
-				}
-
-				// Antwort defensiv normalisieren: je nach n8n-Version liefert der
-				// HTTP-Helper JSON-Antworten bereits geparst (Array) oder als
-				// Rohstring - beide Formen werden akzeptiert.
-				let parsedBody: unknown = response.body;
-				if (typeof parsedBody === 'string') {
-					const trimmedBody = parsedBody.trim();
-					if (trimmedBody.startsWith('[') || trimmedBody.startsWith('{')) {
-						try {
-							parsedBody = JSON.parse(trimmedBody);
-						} catch {
-							// Rohstring behalten (kein valides JSON)
-						}
-					}
 				}
 
 				// Die API liefert bei Prüf-/Treffer-Operationen 200 AUSSCHLIESSLICH
@@ -426,19 +528,29 @@ export class Easycompliance implements INodeType {
 				// Fachliche Ausgabe je Operation normalisieren (204 = leerer Body).
 				let out: IDataObject;
 				if (operation === 'check' || operation === 'checkAndMonitor') {
-					const hits = requireResultArray();
+					// Hinweise der 50%-Regeln (classification "note", nur mit der Option
+					// "50% Rules Notes") stehen zwischen den Treffern, sind aber keine:
+					// getrennt ausgeben, damit sie hit und hitCount nicht verfälschen.
+					const isRulesNote = (record: IDataObject): boolean =>
+						(record?.rules50 as IDataObject | undefined)?.classification === 'note';
+					const records = requireResultArray();
+					const hits = records.filter((record) => !isRulesNote(record));
+					const rulesNotes = records.filter(isRulesNote);
 					out = {
 						name: body.name,
 						ref: body.ref ?? '',
 						hit: hits.length > 0,
 						hitCount: hits.length,
 						hits,
+						...responseInfo(response.headers),
+						...(rulesNotes.length > 0 ? { rules50Notes: rulesNotes } : {}),
 					};
 				} else if (operation === 'getHits') {
 					const hits = requireResultArray();
 					out = {
 						hitCount: hits.length,
 						hits,
+						...responseInfo(response.headers),
 					};
 				} else if (operation === 'lastUpdate') {
 					out = {
