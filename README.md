@@ -22,7 +22,7 @@ The node normalizes the API responses: screening operations always return `hit` 
 
 Since 0.2.0, screening operations and *Get Recent Hits* also return what the API reports in its response headers:
 
-- `notes` (array of codes), for example `name-double-encoded` (the name arrived garbled and was screened as received) or `eu-listing-official-journal` (at least one hit is a listing from the Official Journal of the EU that the European Commission's sanctions list does not contain yet; it is not part of the official list, and the hit carries the same code in `data.header.origin`). All codes: [API documentation](https://www.easycompliance.de/schnittstellen/api/#hinweise).
+- `notes` (array of codes), for example `name-double-encoded` (the name arrived garbled and was screened as received), `eu-listing-official-journal` (at least one hit is a listing from the Official Journal of the EU that the European Commission's sanctions list does not contain yet; it is not part of the official list, and the hit carries the same code in `data.header.origin`) or `additional-name-parts` (the list carries a person with more name parts than the screened name). All codes: [API documentation](https://www.easycompliance.de/schnittstellen/api/#hinweise).
 - `rules50` with `status` (`checked`, `off` or `unavailable`), `checkedRules`, `dataDate` and `limited`: whether the 50% ownership rules were checked (sanctions lists only).
 
 If the API rejects a request (HTTP 400, 403, 429 or 503), the error names the reason given by the API.
@@ -35,7 +35,7 @@ If the API rejects a request (HTTP 400, 403, 429 or 503), the error names the re
 | 50% Rules Notes | `rules50_notes` | Also return notes of the 50% rules in `rules50Notes`. They are not matches and do not count in `hitCount` |
 | Accuracy | `accuracy` | Search accuracy between 50 and 100 |
 | Permutation | `permutation` | Also check name variants |
-| Show Matched Name | `show_matched_name` | Each hit names the spelling on the list that matched (`matchedName`) |
+| Show Matched Name | `show_matched_name` | Each hit names the spelling on the list that matched (`matchedName`) and, where it applies, name parts that only the list has (`additionalNameParts`) and the second spelling that matched (`searchedName`) |
 | Single Word Search | `single_word_search` | Override the single word search for this request |
 
 ## Credentials
