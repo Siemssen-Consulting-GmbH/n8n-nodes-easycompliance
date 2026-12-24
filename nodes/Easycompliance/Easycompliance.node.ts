@@ -304,7 +304,7 @@ export class Easycompliance implements INodeType {
 						name: 'showMatchedName',
 						type: 'boolean',
 						default: false,
-						description: 'Whether each hit names the spelling on the list that matched (field matchedName)',
+						description: 'Whether each hit explains how it came about: the spelling on the list that matched (matchedName), name parts that only the list has (additionalNameParts) and the second spelling that matched (searchedName)',
 					},
 					{
 						displayName: 'Single Word Search',
